@@ -8,6 +8,7 @@
 *.xcodeproj
 *.xcworkspace
 *.sln
+/Makefile
 *.suo
 *.opensdf
 *.sdf
