@@ -1,0 +1,7 @@
+{
+    "Name": "Frosted Glass",
+    "Description": "Custom material & HLSL shader example: translucent greenhouse glass walls that frost over in winter, glow at night, and support thermal vision.",
+    "Version": "1.0",
+    "CreatedBy": "Whiskerwood Modkit",
+    "EngineVersion": "5.8"
+}
