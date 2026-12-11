@@ -16,6 +16,8 @@
 .vsconfig
 
 *.pdb
+*.debug
+*.sym
 *.exe
 
 !Automation/**/*.exe
