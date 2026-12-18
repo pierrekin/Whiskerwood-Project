@@ -1,6 +1,7 @@
 #include "ModActions.h"
 #include "CookServer.h"
 #include "GameLaunchers.h"
+#include "ModValidation.h"
 #include "WWModToolsSettings.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -616,6 +617,10 @@ static bool InstallCookedChunkFiles(
 			TEXT("No cooked %s found for '%s' in %s"), *PakName, *ModName, *PaksDir);
 		return false;
 	}
+	if (!ModValidation::CheckCookedMod(ModName, PakSrc, OutError))
+	{
+		return false;
+	}
 
 	const FString ModInstallDir = ModsRoot / ModName;
 	IFileManager::Get().MakeDirectory(*ModInstallDir, true);
@@ -684,6 +689,11 @@ static bool PrepareModCook(
 	if (OutJob.ChunkId < 0)
 	{
 		OutError = FString::Printf(TEXT("Cannot find PAL_%s or its ChunkID"), *ModName);
+		return false;
+	}
+
+	if (!ModValidation::ValidateMod(ModName, OutError))
+	{
 		return false;
 	}
 
