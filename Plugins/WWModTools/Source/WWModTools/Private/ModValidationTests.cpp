@@ -2,10 +2,17 @@
 
 #include "ModValidation.h"
 
+#include "Components/StaticMeshComponent.h"
 #include "Editor.h"
 #include "EditorValidatorSubsystem.h"
+#include "Engine/Blueprint.h"
+#include "Engine/BlueprintGeneratedClass.h"
 #include "Engine/PrimaryAssetLabel.h"
+#include "Engine/SCS_Node.h"
+#include "Engine/SimpleConstructionScript.h"
+#include "Engine/StaticMesh.h"
 #include "HAL/FileManager.h"
+#include "Kismet2/KismetEditorUtilities.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialExpressionCustom.h"
 #include "Misc/AutomationTest.h"
@@ -117,13 +124,6 @@ bool FWWModValidationMaterialTest::RunTest(const FString& Parameters)
 	UMaterial* Material = MakeAsset<UMaterial>(TEXT("M_Test"));
 	TArray<FText> Errors, Warnings;
 	TestEqual(TEXT("empty material"), Validate(Material, Errors, Warnings), EDataValidationResult::Valid);
-	TestTrue(TEXT("warns about placed objects"), Mentions(Warnings, TEXT("Instanced Static Meshes")));
-
-	Warnings.Reset();
-	Material->SetUsageByFlag(MATUSAGE_InstancedStaticMeshes, true);
-	Validate(Material, Errors, Warnings);
-	TestFalse(TEXT("no warning once the usage is set"), Mentions(Warnings, TEXT("Instanced Static Meshes")));
-
 	UMaterialExpressionCustom* Custom = NewObject<UMaterialExpressionCustom>(Material);
 	Custom->Code = TEXT("return NotAFunction(1);");
 	Material->GetExpressionCollection().AddExpression(Custom);
@@ -132,6 +132,65 @@ bool FWWModValidationMaterialTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("shows the compiler's error"), Mentions(Errors, TEXT("NotAFunction")));
 
 	Material->ClearFlags(RF_Standalone);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWWModValidationPlacedObjectTest,
+	"WWModTools.ModValidation.PlacedObject",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWWModValidationPlacedObjectTest::RunTest(const FString& Parameters)
+{
+	UClass* GridActor = FindObject<UClass>(nullptr, TEXT("/Script/ProjectArco.GridActor"));
+	if (!TestNotNull(TEXT("the game's GridActor"), GridActor))
+	{
+		return false;
+	}
+
+	UMaterial* Material = MakeAsset<UMaterial>(TEXT("M_Placed"));
+	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+
+	struct FResult { USCS_Node* Parent; USCS_Node* Child; UBlueprint* Blueprint; };
+	auto MakeBlueprint = [&](UClass* ParentClass, const TCHAR* Name)
+	{
+		UPackage* Package = CreatePackage(*FString::Printf(TEXT("/Game/Mods/__ValidationTest/%s"), Name));
+		UBlueprint* Blueprint = FKismetEditorUtilities::CreateBlueprint(
+			ParentClass, Package, Name, BPTYPE_Normal, UBlueprint::StaticClass(), UBlueprintGeneratedClass::StaticClass());
+		USimpleConstructionScript* Script = Blueprint->SimpleConstructionScript;
+		USCS_Node* Parent = Script->CreateNode(USceneComponent::StaticClass(), TEXT("Pivot"));
+		USCS_Node* Child = Script->CreateNode(UStaticMeshComponent::StaticClass(), TEXT("Part"));
+		UStaticMeshComponent* Mesh = CastChecked<UStaticMeshComponent>(Child->ComponentTemplate);
+		Mesh->SetStaticMesh(Cube);
+		Mesh->SetMaterial(0, Material);
+		Script->AddNode(Parent);
+		Parent->AddChildNode(Child);
+		FKismetEditorUtilities::CompileBlueprint(Blueprint);
+		return FResult{ Parent, Child, Blueprint };
+	};
+	auto Warns = [](UBlueprint* Blueprint)
+	{
+		TArray<FText> Errors, Warnings;
+		Validate(Blueprint, Errors, Warnings);
+		return Mentions(Warnings, TEXT("once placed"));
+	};
+
+	const FResult Placed = MakeBlueprint(GridActor, TEXT("BP_Placed"));
+	TestTrue(TEXT("part of a placed object"), Warns(Placed.Blueprint));
+
+	Placed.Child->ComponentTemplate->ComponentTags = { TEXT("gridactor_no_instancing") };
+	TestFalse(TEXT("tagged part"), Warns(Placed.Blueprint));
+
+	Placed.Child->ComponentTemplate->ComponentTags.Reset();
+	Placed.Parent->ComponentTemplate->ComponentTags = { TEXT("gridactor_no_instancing") };
+	TestFalse(TEXT("part attached to a tagged one"), Warns(Placed.Blueprint));
+
+	Placed.Parent->ComponentTemplate->ComponentTags.Reset();
+	Material->SetUsageByFlag(MATUSAGE_InstancedStaticMeshes, true);
+	TestFalse(TEXT("material with the usage on"), Warns(Placed.Blueprint));
+
+	Material->SetUsageByFlag(MATUSAGE_InstancedStaticMeshes, false);
+	TestFalse(TEXT("actor that is not placed"), Warns(MakeBlueprint(AActor::StaticClass(), TEXT("BP_Spawned")).Blueprint));
 	return true;
 }
 

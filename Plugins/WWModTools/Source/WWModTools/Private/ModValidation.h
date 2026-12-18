@@ -42,9 +42,11 @@ protected:
 	virtual EDataValidationResult ValidateLoadedAsset_Implementation(const FAssetData& AssetData, UObject* Asset, FDataValidationContext& Context) override;
 };
 
-// Materials can draw the objects players place, which the game renders as instanced static meshes
+// The parts of placeable objects have materials that can draw as instances. The game draws every plain
+// mesh of a placed GridActor that way, except those tagged gridactor_no_instancing and their children.
+// Meshes and materials that a mod sets while the game runs are not seen.
 UCLASS()
-class UWWModMaterialUsageValidator : public UWWModValidator
+class UWWModPlacedObjectValidator : public UWWModValidator
 {
 	GENERATED_BODY()
 

@@ -2,9 +2,15 @@
 
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetRegistry/PackageReader.h"
+#include "Components/StaticMeshComponent.h"
 #include "Editor.h"
 #include "EditorValidatorSubsystem.h"
+#include "Engine/Blueprint.h"
+#include "Engine/BlueprintGeneratedClass.h"
 #include "Engine/PrimaryAssetLabel.h"
+#include "Engine/SCS_Node.h"
+#include "Engine/SimpleConstructionScript.h"
+#include "Engine/StaticMesh.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
 #include "IPlatformFilePak.h"
@@ -291,22 +297,84 @@ EDataValidationResult UWWModLabelValidator::ValidateLoadedAsset_Implementation(
 	return GetValidationResult();
 }
 
-bool UWWModMaterialUsageValidator::CanValidateAsset_Implementation(
-	const FAssetData& AssetData, UObject* Asset, FDataValidationContext& Context) const
+static const FName NoInstancingTag = TEXT("gridactor_no_instancing");
+
+// Whether a component of a Blueprint, or one it is attached to, opts out of instancing
+static bool IsTaggedNoInstancing(USCS_Node* Node, UBlueprintGeneratedClass* Class)
 {
-	const UMaterial* Material = Cast<UMaterial>(Asset);
-	return Super::CanValidateAsset_Implementation(AssetData, Asset, Context)
-		&& Material && Material->MaterialDomain == MD_Surface;
+	while (Node)
+	{
+		const UActorComponent* Component = Node->GetActualComponentTemplate(Class);
+		if (Component && Component->ComponentHasTag(NoInstancingTag))
+		{
+			return true;
+		}
+
+		USCS_Node* Parent = Node->GetSCS()->FindParentNode(Node);
+		if (!Parent)
+		{
+			// The parent may be a component that a parent Blueprint adds
+			for (UClass* Super = Class; Super && !Parent; Super = Super->GetSuperClass())
+			{
+				const UBlueprintGeneratedClass* SuperBlueprint = Cast<UBlueprintGeneratedClass>(Super);
+				if (SuperBlueprint && SuperBlueprint->SimpleConstructionScript && !Node->ParentComponentOrVariableName.IsNone())
+				{
+					Parent = SuperBlueprint->SimpleConstructionScript->FindSCSNode(Node->ParentComponentOrVariableName);
+				}
+			}
+		}
+		Node = Parent;
+	}
+	return false;
 }
 
-EDataValidationResult UWWModMaterialUsageValidator::ValidateLoadedAsset_Implementation(
+bool UWWModPlacedObjectValidator::CanValidateAsset_Implementation(
+	const FAssetData& AssetData, UObject* Asset, FDataValidationContext& Context) const
+{
+	const UClass* GridActor = FindObject<UClass>(nullptr, TEXT("/Script/ProjectArco.GridActor"));
+	const UBlueprint* Blueprint = Cast<UBlueprint>(Asset);
+	return Super::CanValidateAsset_Implementation(AssetData, Asset, Context)
+		&& GridActor && Blueprint && Blueprint->GeneratedClass && Blueprint->GeneratedClass->IsChildOf(GridActor);
+}
+
+EDataValidationResult UWWModPlacedObjectValidator::ValidateLoadedAsset_Implementation(
 	const FAssetData& AssetData, UObject* Asset, FDataValidationContext& Context)
 {
-	if (!CastChecked<UMaterial>(Asset)->GetUsageByFlag(MATUSAGE_InstancedStaticMeshes))
+	UBlueprintGeneratedClass* Class = Cast<UBlueprintGeneratedClass>(CastChecked<UBlueprint>(Asset)->GeneratedClass);
+
+	for (UClass* Super = Class; Super; Super = Super->GetSuperClass())
 	{
-		AssetWarning(Asset, FText::FromString(
-			TEXT("'Used with Instanced Static Meshes' is off. An object the player places would draw with the default material")));
+		const UBlueprintGeneratedClass* SuperBlueprint = Cast<UBlueprintGeneratedClass>(Super);
+		if (!SuperBlueprint || !SuperBlueprint->SimpleConstructionScript)
+		{
+			continue;
+		}
+
+		for (USCS_Node* Node : SuperBlueprint->SimpleConstructionScript->GetAllNodes())
+		{
+			// Kinds of mesh component other than the plain one are drawn as they are
+			const UStaticMeshComponent* Mesh = Cast<UStaticMeshComponent>(Node->GetActualComponentTemplate(Class));
+			if (!Mesh || Mesh->GetClass() != UStaticMeshComponent::StaticClass() || !Mesh->GetStaticMesh()
+				|| !Mesh->GetVisibleFlag() || Mesh->bHiddenInGame || IsTaggedNoInstancing(Node, Class))
+			{
+				continue;
+			}
+
+			for (int32 Index = 0; Index < Mesh->GetNumMaterials(); ++Index)
+			{
+				const UMaterialInterface* Used = Mesh->GetMaterial(Index);
+				const UMaterial* Material = Used ? Used->GetMaterial() : nullptr;
+				if (Material && !ModValidation::GetModRoot(Material->GetPackage()->GetName()).IsEmpty()
+					&& !Material->GetUsageByFlag(MATUSAGE_InstancedStaticMeshes))
+				{
+					AssetWarning(Asset, FText::FromString(FString::Printf(
+						TEXT("%s would draw with the default material once placed. Turn on 'Used with Instanced Static Meshes' in %s, or tag the component '%s'"),
+						*Node->GetVariableName().ToString(), *Material->GetName(), *NoInstancingTag.ToString())));
+				}
+			}
+		}
 	}
+
 	AssetPasses(Asset);
 	return GetValidationResult();
 }
