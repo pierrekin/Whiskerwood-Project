@@ -1,7 +1,5 @@
 #include "SuziePlugin.h"
-#include "SuzieGameplayTags.h"
-#include "SuzieSchemaOverride.h"
-#include "SuzieCustomSerializers.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Misc/FileHelper.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -23,7 +21,6 @@
 #include "UObject/UObjectAllocator.h"
 #include "UObject/UObjectHash.h"
 #include "UObject/SparseDelegate.h"
-#include "Serialization/AsyncLoadingEvents.h"
 #include "Misc/ScopedSlowTask.h"
 #include "Engine/NetConnection.h"
 #if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 3
@@ -31,6 +28,20 @@
 #endif
 
 DEFINE_LOG_CATEGORY(LogSuzie);
+
+FSuzieDelegates::FOnJmapProcessed FSuzieDelegates::OnJmapProcessed;
+FSimpleMulticastDelegate FSuzieDelegates::OnAllJmapsProcessed;
+FSuzieDelegates::FFindStructSerializer FSuzieDelegates::FindStructSerializer;
+
+static bool ShouldWidenPropertyAccess()
+{
+    bool bWiden = true;
+    if (GConfig)
+    {
+        GConfig->GetBool(TEXT("Suzie"), TEXT("bWidenPropertyAccess"), bWiden, GEditorIni);
+    }
+    return bWiden;
+}
 
 #define LOCTEXT_NAMESPACE "FSuziePluginModule"
 
@@ -40,27 +51,13 @@ void FSuziePluginModule::StartupModule()
 
     ProcessAllJsonClassDefinitions();
 
-    // Register our freshly generated /Script/ classes with the IoStore loader's global import store.
-    // The loader registered all script objects early in startup (before this PostEngineInit module
-    // ran), so cooked game packages reference our classes by a script-import hash the loader cannot
-    // yet resolve - opening such an asset fails with "Could not find class object". Re-running the
-    // registration is idempotent and additive (it only adds the new /Script/UWE* objects), and makes
-    // those hashes resolve so cooked content whose class is Suzie-generated can load.
-    NotifyRegistrationComplete();
-
-    // Must run while native tag registration is still open: DoneAddingNativeTags is bound to the
-    // OnPostEngineInit broadcast, which fires after PostEngineInit plugin modules load
-    FSuzieGameplayTags::Get().RegisterCollectedTags();
-
-    // Activate game-accurate unversioned schemas for cooked content (no-op if nothing diverges)
-    FSuzieSchemaOverrides::Get().RegisterProvider();
+    // Still in startup, so listeners finish before later PostEngineInit modules load
+    FSuzieDelegates::OnAllJmapsProcessed.Broadcast();
 }
 
 void FSuziePluginModule::ShutdownModule()
 {
     UE_LOG(LogSuzie, Display, TEXT("Suzie plugin shutting down"));
-
-    FSuzieSchemaOverrides::Get().UnregisterProvider();
 }
 
 void FSuziePluginModule::ProcessAllJsonClassDefinitions()
@@ -238,18 +235,12 @@ void FSuziePluginModule::CreateDynamicClassesForJsonObject(const TSharedPtr<FJso
         FinalizeClass(ClassGenerationContext, ClassPendingFinalization);
     }
 
-    // Harvest the game's per-class property order for unversioned schema overrides. This must
-    // happen after class generation so jmap property descriptors of native classes resolve their
-    // type references against already-created dynamic types.
-    FSuzieSchemaOverrides::Get().BuildFromJmap(*Objects,
+    // After class generation, so the jmap's property descriptors resolve against the types made above
+    FSuzieDelegates::OnJmapProcessed.Broadcast(*Objects,
         [this, &ClassGenerationContext](FFieldVariant Owner, const TSharedPtr<FJsonObject>& PropertyJson) -> FProperty*
         {
             return BuildProperty(ClassGenerationContext, Owner, PropertyJson);
         });
-
-    // Collect the game's gameplay tags from dumped GameplayTagsList instances (full dumps only);
-    // registration happens once after all files are processed
-    FSuzieGameplayTags::Get().CollectFromJmap(*Objects);
 }
 
 UPackage* FSuziePluginModule::FindOrCreatePackage(FDynamicClassGenerationContext& Context, const FString& PackageName)
@@ -443,7 +434,7 @@ public:
 // Ensures proper vtable initialization when struct memory is allocated, preventing crashes on virtual function calls.
 // Without this, structs like DataTable row types that inherit from FTableRowBase would have a null vtable pointer,
 // causing crashes when the engine calls virtual methods like OnDataTableChanged().
-#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8
+#if ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 7)
 
 // This interface is a "fake vtable": a flags word, a capabilities block and a trailing array of
 // plain function pointers, indexed by the number of set flags below each one's bit. None of those
@@ -476,11 +467,11 @@ class FDynamicStructCppStructOps : public UScriptStruct::ICppStructOps
     // Optional hand-written binary serializer for game structs serialized natively in the cooked
     // data (STRUCT_SerializeNative). When set, the capabilities report HasSerializer so
     // PrepareCppStructOps flags the struct STRUCT_SerializeNative and SerializeItem routes
-    // through this instead of the tagged/unversioned property path. See SuzieCustomSerializers.
-    SuzieCustomSerializers::FStructSerializeFn CustomSerializeFn;
+    // through this instead of the tagged/unversioned property path. See FSuzieDelegates::FindStructSerializer.
+    FSuzieDelegates::FStructSerializeFn CustomSerializeFn;
 
 public:
-    FDynamicStructCppStructOps(int32 InSize, int32 InAlignment, UScriptStruct::ICppStructOps* InParentOps, UScriptStruct* InStruct, SuzieCustomSerializers::FStructSerializeFn InSerializeFn = nullptr)
+    FDynamicStructCppStructOps(int32 InSize, int32 InAlignment, UScriptStruct::ICppStructOps* InParentOps, UScriptStruct* InStruct, FSuzieDelegates::FStructSerializeFn InSerializeFn = nullptr)
         : ICppStructOps(InSize, InAlignment)
         , ParentCppStructOps(InParentOps)
         , DynamicStruct(InStruct)
@@ -667,11 +658,11 @@ class FDynamicStructCppStructOps : public UScriptStruct::ICppStructOps
     // Optional hand-written binary serializer for game structs serialized natively in the cooked data
     // (STRUCT_SerializeNative). When set, GetCapabilities reports HasSerializer so PrepareCppStructOps
     // flags the struct STRUCT_SerializeNative and SerializeItem routes through this instead of the
-    // tagged/unversioned property path. See SuzieCustomSerializers.
-    SuzieCustomSerializers::FStructSerializeFn CustomSerializeFn;
+    // tagged/unversioned property path. See FSuzieDelegates::FindStructSerializer.
+    FSuzieDelegates::FStructSerializeFn CustomSerializeFn;
 
 public:
-    FDynamicStructCppStructOps(int32 InSize, int32 InAlignment, UScriptStruct::ICppStructOps* InParentOps, UScriptStruct* InStruct, SuzieCustomSerializers::FStructSerializeFn InSerializeFn = nullptr)
+    FDynamicStructCppStructOps(int32 InSize, int32 InAlignment, UScriptStruct::ICppStructOps* InParentOps, UScriptStruct* InStruct, FSuzieDelegates::FStructSerializeFn InSerializeFn = nullptr)
         : ICppStructOps(InSize, InAlignment)
         , ParentCppStructOps(InParentOps)
         , DynamicStruct(InStruct)
@@ -921,9 +912,11 @@ UClass* FSuziePluginModule::FindOrCreateClass(FDynamicClassGenerationContext& Co
     const TArray<TSharedPtr<FJsonValue>>& Properties = ClassDefinition->GetArrayField(TEXT("properties"));
     for (const TSharedPtr<FJsonValue>& PropertyDescriptor : Properties)
     {
-        // We want all properties to be editable and blueprint assignable. Blueprint visibility is
-        // conditionally widened in BuildProperty based on the property type and CPF_Edit/CPF_EditConst flags.
-        const EPropertyFlags ExtraPropertyFlags = CPF_Edit | CPF_BlueprintAssignable;
+        // Widen properties to be editable and blueprint assignable unless opted out via [Suzie] bWidenPropertyAccess=False.
+        // Blueprint visibility is conditionally widened in BuildProperty based on pin type support and CPF_EditConst.
+        const EPropertyFlags ExtraPropertyFlags = ShouldWidenPropertyAccess()
+            ? (CPF_Edit | CPF_BlueprintAssignable)
+            : CPF_None;
         if (FProperty* CreatedProperty = AddPropertyToStruct(Context, NewClass, PropertyDescriptor->AsObject(), ExtraPropertyFlags))
         {
             // Because this is a native class, we have to link the property offset manually here rather than expecting StaticLink to do it for us
@@ -1039,6 +1032,8 @@ UScriptStruct* FSuziePluginModule::FindOrCreateScriptStruct(FDynamicClassGenerat
     static const TArray<TPair<FString, EStructFlags>> StructFlagNameLookup = {
         {TEXT("STRUCT_Atomic"), STRUCT_Atomic},
         {TEXT("STRUCT_Immutable"), STRUCT_Immutable},
+        // Computed at compile time, so the engine never sets it on Suzie's structs
+        {TEXT("STRUCT_HasInstancedReference"), STRUCT_HasInstancedReference},
     };
 
     // Convert struct flag names to the struct flags bitmask
@@ -1055,9 +1050,11 @@ UScriptStruct* FSuziePluginModule::FindOrCreateScriptStruct(FDynamicClassGenerat
     TArray<TSharedPtr<FJsonValue>> Properties = StructDefinition->GetArrayField(TEXT("properties"));
     for (const TSharedPtr<FJsonValue>& PropertyDescriptor : Properties)
     {
-        // We want all properties to be editable and blueprint assignable. Blueprint visibility is
-        // conditionally widened in BuildProperty based on the property type and CPF_Edit/CPF_EditConst flags.
-        const EPropertyFlags ExtraPropertyFlags = CPF_Edit | CPF_BlueprintAssignable;
+        // Widen properties to be editable and blueprint assignable unless opted out via [Suzie] bWidenPropertyAccess=False.
+        // Blueprint visibility is conditionally widened in BuildProperty based on pin type support and CPF_EditConst.
+        const EPropertyFlags ExtraPropertyFlags = ShouldWidenPropertyAccess()
+            ? (CPF_Edit | CPF_BlueprintAssignable)
+            : CPF_None;
         AddPropertyToStruct(Context, NewStruct, PropertyDescriptor->AsObject(), ExtraPropertyFlags);
     }
     
@@ -1075,12 +1072,13 @@ UScriptStruct* FSuziePluginModule::FindOrCreateScriptStruct(FDynamicClassGenerat
         NewStruct->MinAlignment = 1;
         NewStruct->SetPropertiesSize(1);
     }
+    
 
     // If an ancestor struct has CppStructOps (e.g. FTableRowBase with virtual functions and a vtable pointer),
     // we need to create synthetic CppStructOps for this dynamic struct. Without this, the vtable pointer at offset 0
     // would never be initialized, causing crashes when the engine calls virtual methods like OnDataTableChanged().
     UScriptStruct::ICppStructOps* AncestorCppStructOps = FindNearestAncestorCppStructOps(NewStruct);
-    SuzieCustomSerializers::FStructSerializeFn CustomSerializeFn = SuzieCustomSerializers::FindStructSerializer(StructPath);
+    FSuzieDelegates::FStructSerializeFn CustomSerializeFn = FSuzieDelegates::FindStructSerializer.IsBound() ? FSuzieDelegates::FindStructSerializer.Execute(StructPath) : nullptr;
     if (AncestorCppStructOps || CustomSerializeFn)
     {
         // Ensure PropertiesSize is aligned so that GetStructureSize() == PropertiesSize
@@ -1188,6 +1186,8 @@ UEnum* FSuziePluginModule::FindOrCreateEnum(FDynamicClassGenerationContext& Cont
 
 UFunction* FSuziePluginModule::FindOrCreateFunction(FDynamicClassGenerationContext& Context, const FString& FunctionPath)
 {
+    if (FunctionPath.IsEmpty()) return nullptr;
+
     // Check if the function already exists
     if (UFunction* ExistingFunction = FindObject<UFunction>(nullptr, *FunctionPath))
     {
@@ -1627,10 +1627,7 @@ FProperty* FSuziePluginModule::BuildProperty(FDynamicClassGenerationContext& Con
         }
     }
 
-    // Access widening: forcefully widen editor-visible properties to blueprint-visible when the type supports it.
-    // This ensures as many properties as possible are accessible in blueprints without requiring explicit tagging.
-    // CPF_EditConst properties become read-only in blueprints; CPF_Edit properties become read-write.
-    if (IsPropertyTypeBlueprintSupported(NewProperty))
+    if (ShouldWidenPropertyAccess() && IsPropertyTypeBlueprintSupported(NewProperty))
     {
         if (NewProperty->HasAnyPropertyFlags(CPF_EditConst))
         {
@@ -1933,19 +1930,26 @@ void FSuziePluginModule::PolymorphicClassConstructorInvocationHelper(const FObje
     const FDynamicClassConstructionData* TopLevelClassConstructionData = DynamicClassConstructionData.Find(TopLevelDynamicClass);
     checkf(TopLevelClassConstructionData, TEXT("Failed to find dynamic class construction data for dynamic class %s"), *TopLevelDynamicClass->GetPathName());
 
-    // Run logic necessary for the top level dynamic class object. That includes setting up defautl subobject overrides and the active archetype to use for property copying
+    // Gather all dynamic classes that contribute to the object being constructed, starting at the top level one
+    // We need this list BEFORE applying subobject overrides to handle the entire hierarchy
+    TArray<const UClass*, TInlineAllocator<8>> DynamicClassHierarchyTree;
+    const UClass* CurrentDynamicClass = TopLevelDynamicClass;
+    while (CurrentDynamicClass->ClassConstructor == &FSuziePluginModule::PolymorphicClassConstructorInvocationHelper)
+    {
+        DynamicClassHierarchyTree.Add(CurrentDynamicClass);
+        CurrentDynamicClass = CurrentDynamicClass->GetSuperClass();
+    }
+
+    // Run logic necessary for the top level dynamic class object. That includes setting up default subobject overrides and the active archetype to use for property copying
     {
         // If no explicit archetype has been provided for this object construction, or archetype is a CDO of the current class, set it to the default object archetype instead
         // This will ensure that correct property values are copied from the CDO for all object properties and subobjects are created using correct templates and not their CDO values
         // This has to be done before we call the parent constructor and create any default subobjects
         //
-        // Only redirect when the object being constructed is exactly the top level dynamic class. 
-        // The DefaultObjectArchetype is an instance sized to TopLevelDynamicClass; if the object is a more-derived class
-        // FObjectInitializer::InitProperties walks the derived class's property list and copies each property out of this smaller parent-sized archetype. 
-        // Properties the subclass adds live past the end of the archetype's allocation, so the engine reads out of bounds - which
-        // corrupts non-trivially-constructed values and crashes. 
-        // For derived classes we leave the engine's natural archetype (the derived class's own CDO) in place,
-        // which is full-sized and already carries the correct inherited + Blueprint-added defaults.
+        // Only redirect when the object being constructed is exactly the top level dynamic class.
+        // The DefaultObjectArchetype is an instance sized to TopLevelDynamicClass; if the object is a more-derived class,
+        // FObjectInitializer::InitProperties walks the derived class's property list and reads out of bounds past the
+        // parent-sized archetype. For derived classes we leave the derived class's own full-sized CDO in place.
         if ((ObjectInitializer.GetArchetype() == nullptr || ObjectInitializer.GetArchetype() == ObjectInitializer.GetClass()->ClassDefaultObject)
             && TopLevelClassConstructionData->DefaultObjectArchetype
             && TopLevelDynamicClass == ObjectInitializer.GetClass())
@@ -1954,40 +1958,59 @@ void FSuziePluginModule::PolymorphicClassConstructorInvocationHelper(const FObje
             ObjectInitializerAccess->ObjectArchetype = TopLevelClassConstructionData->DefaultObjectArchetype;
             ObjectInitializerAccess->bCopyTransientsFromClassDefaults = true; // we want to copy the transient property values from archetype as well
         }
-        
-        // Before we execute the class constructor of our parent native class, apply overrides to subobject types that the parent class might create
-        for (const FDynamicObjectConstructionData& SubobjectConstructionData : TopLevelClassConstructionData->DefaultSubobjects)
+
+        // Collect subobject overrides from the ENTIRE dynamic class hierarchy, not just the top-level class.
+        // Child class overrides take precedence over parent class definitions, so we iterate from parent to child
+        // and let later entries overwrite earlier ones.
+        TMap<FName, UClass*> FinalSubobjectClasses;
+        TSet<FName> AllSuppressedSubobjects;
+        TArray<FNestedDefaultSubobjectOverrideData> AllNestedOverrides;
+
+        // Iterate from furthest parent to top-level class (reverse order)
+        for (int32 i = DynamicClassHierarchyTree.Num() - 1; i >= 0; i--)
+        {
+            const FDynamicClassConstructionData* ClassConstructionData = DynamicClassConstructionData.Find(DynamicClassHierarchyTree[i]);
+            if (ClassConstructionData)
+            {
+                // Collect subobject classes - child overrides parent
+                for (const FDynamicObjectConstructionData& SubobjectData : ClassConstructionData->DefaultSubobjects)
+                {
+                    FinalSubobjectClasses.Add(SubobjectData.ObjectName, SubobjectData.ObjectClass);
+                }
+                // Collect suppressed subobjects
+                for (const FName& SuppressedName : ClassConstructionData->SuppressedDefaultSubobjects)
+                {
+                    AllSuppressedSubobjects.Add(SuppressedName);
+                }
+                // Collect nested overrides
+                AllNestedOverrides.Append(ClassConstructionData->DefaultSubobjectOverrides);
+            }
+        }
+
+        // Apply all subobject class overrides before running any constructor
+        for (const auto& [SubobjectName, SubobjectClass] : FinalSubobjectClasses)
         {
             // ReSharper disable once CppExpressionWithoutSideEffects
-            ObjectInitializer.SetDefaultSubobjectClass(SubobjectConstructionData.ObjectName, SubobjectConstructionData.ObjectClass);
+            ObjectInitializer.SetDefaultSubobjectClass(SubobjectName, SubobjectClass);
         }
-        // Disable creation of certain subobjects that this class does not want to have
-        for (const FName& DisabledSubobjectName : TopLevelClassConstructionData->SuppressedDefaultSubobjects)
+
+        // Disable creation of certain subobjects that any class in the hierarchy does not want to have
+        for (const FName& DisabledSubobjectName : AllSuppressedSubobjects)
         {
             // ReSharper disable once CppExpressionWithoutSideEffects
             ObjectInitializer.DoNotCreateDefaultSubobject(DisabledSubobjectName);
         }
-        
-        // Also apply overrides for nested subobject types. These are very rare but should be handled regardless
-        // TODO: We do not handle disabled nested default subobjects currently. Case is extremely rare and nested subobjects are extremely rare themselves, so this can be revised later
-        for (const FNestedDefaultSubobjectOverrideData& SubobjectOverrideData : TopLevelClassConstructionData->DefaultSubobjectOverrides)
+
+        // Apply overrides for nested subobject types
+        for (const FNestedDefaultSubobjectOverrideData& SubobjectOverrideData : AllNestedOverrides)
         {
             // ReSharper disable once CppExpressionWithoutSideEffects
             ObjectInitializer.SetNestedDefaultSubobjectClass(SubobjectOverrideData.SubobjectPath, SubobjectOverrideData.OverridenClass);
         }
     }
-    
+
     // Run the constructor for that parent native class now to get an initialized object of the parent class type and parent default subobjects
     NativeParentClass->ClassConstructor(ObjectInitializer);
-
-    // Gather all dynamic classes that contribute to the object being constructed, starting at the top level one
-    TArray<const UClass*, TInlineAllocator<8>> DynamicClassHierarchyTree;
-    const UClass* CurrentDynamicClass = TopLevelDynamicClass;
-    while (CurrentDynamicClass->ClassConstructor == &FSuziePluginModule::PolymorphicClassConstructorInvocationHelper)
-    {
-        DynamicClassHierarchyTree.Add(CurrentDynamicClass);
-        CurrentDynamicClass = CurrentDynamicClass->GetSuperClass();
-    }
 
     // Run constructors for each dynamic class in reverse order, e.g. from the furthest parent to the top level class
     for (int32 i = DynamicClassHierarchyTree.Num() - 1; i >= 0; i--)
@@ -2007,11 +2030,15 @@ void FSuziePluginModule::ExecutePolymorphicClassConstructorFrameForDynamicClass(
     {
         Property->InitializeValue_InContainer(ObjectInitializer.GetObj());
     }
-    
+
     // Create missing default subobjects for this dynamic class type
+    // NOTE: We check by NAME only (using UObject::StaticClass()), not by specific class type.
+    // This is because a child class in the hierarchy may have overridden the subobject's class type,
+    // and the subobject will have been created with the overridden type (via SetDefaultSubobjectClass).
+    // If we checked by the original class type, we wouldn't find it and would try to create a duplicate.
     for (const FDynamicObjectConstructionData& SubobjectConstructionData : ClassConstructionData->DefaultSubobjects)
     {
-        if (StaticFindObjectFast(SubobjectConstructionData.ObjectClass, ObjectInitializer.GetObj(), SubobjectConstructionData.ObjectName) == nullptr)
+        if (StaticFindObjectFast(UObject::StaticClass(), ObjectInitializer.GetObj(), SubobjectConstructionData.ObjectName) == nullptr)
         {
             ObjectInitializer.CreateDefaultSubobject(ObjectInitializer.GetObj(),
                 SubobjectConstructionData.ObjectName, UObject::StaticClass(), SubobjectConstructionData.ObjectClass,
@@ -2168,11 +2195,9 @@ void FSuziePluginModule::FinalizeClass(FDynamicClassGenerationContext& Context, 
 
     // Create an archetype by duplicating the CDO. We will use that archetype instead of CDO for priming the instances with correct values
     // Do not create archetypes for NetConnection-derived classes, they have faulty shutdown logic leading to a crash on exit
-    // Do not create archetypes for GameInstance-derived classes, EndPlayMap iterates all UGameInstance objects and calls
-    // MarkAsGarbage on them which asserts !IsRooted(), but our archetypes are rooted via AddToRoot to prevent GC
-    // Do not create archetypes for WaterBody-derived classes: PostDuplicate on UWaterBodyComponent calls UpdateWaterBody->OnUpdateBody
-    // which calls RegisterComponent on dynamically-created collision components. RegisterComponent requires a valid world,
-    // but the archetype actor is not part of any world, triggering an ensure failure.
+    // Do not create archetypes for GameInstance-derived classes: EndPlayMap calls MarkAsGarbage on all UGameInstance objects,
+    // which asserts !IsRooted(), while our archetypes are rooted via AddToRoot.
+    // Do not create archetypes for WaterBody-derived classes: PostDuplicate calls RegisterComponent without a valid world.
     static const UClass* WaterBodyClass = FindObject<UClass>(nullptr, TEXT("/Script/Water.WaterBody"));
     const bool bIsWaterBodyClass = WaterBodyClass && Class->IsChildOf(WaterBodyClass);
     if (!Class->IsChildOf<UNetConnection>() && !Class->IsChildOf<UGameInstance>() && !bIsWaterBodyClass)
