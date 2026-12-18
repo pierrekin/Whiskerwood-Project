@@ -16,6 +16,10 @@
 			"Enabled": true
 		},
 		{
+			"Name": "Takeout",
+			"Enabled": true
+		},
+		{
 			"Name": "WWModTools",
 			"Enabled": true
 		},
