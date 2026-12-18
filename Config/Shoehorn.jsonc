@@ -1,0 +1,36 @@
+{
+  // Baseline Blueprint access for Whiskerwood's native game modules.
+  // Replaces Suzie's built-in widening (disabled via [Suzie] bWidenPropertyAccess=False).
+  "rules": [
+    {
+      "match": "/Script/ProjectArco.*",
+      "where": { "withoutFlags": ["CPF_EditConst", "CPF_BlueprintVisible"], "blueprintSupported": true },
+      "setFlags": ["CPF_BlueprintVisible"]
+    },
+    {
+      "match": "/Script/ProjectArco.*",
+      "where": { "withFlags": ["CPF_EditConst"], "withoutFlags": ["CPF_BlueprintVisible"] },
+      "access": "readable"
+    },
+    {
+      "match": "/Script/SystemCore.*",
+      "where": { "withoutFlags": ["CPF_EditConst", "CPF_BlueprintVisible"], "blueprintSupported": true },
+      "setFlags": ["CPF_BlueprintVisible"]
+    },
+    {
+      "match": "/Script/SystemCore.*",
+      "where": { "withFlags": ["CPF_EditConst"], "withoutFlags": ["CPF_BlueprintVisible"] },
+      "access": "readable"
+    },
+    {
+      "match": "/Script/LowCore.*",
+      "where": { "withoutFlags": ["CPF_EditConst", "CPF_BlueprintVisible"], "blueprintSupported": true },
+      "setFlags": ["CPF_BlueprintVisible"]
+    },
+    {
+      "match": "/Script/LowCore.*",
+      "where": { "withFlags": ["CPF_EditConst"], "withoutFlags": ["CPF_BlueprintVisible"] },
+      "access": "readable"
+    }
+  ]
+}
