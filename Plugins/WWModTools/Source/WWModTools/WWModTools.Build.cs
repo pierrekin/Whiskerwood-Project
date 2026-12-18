@@ -1,3 +1,4 @@
+using System.IO;
 using UnrealBuildTool;
 
 public class WWModTools : ModuleRules
@@ -29,6 +30,14 @@ public class WWModTools : ModuleRules
 			"Settings",
 			"PropertyEditor",
 			"Json",
+			"DataValidation",
+			"PakFile",
+			"RenderCore",
+			"RHI",
+			"TargetPlatform",
 		});
+
+		// PackageReader.h reads the imports of cooked packages
+		PrivateIncludePaths.Add(Path.Combine(EngineDirectory, "Source/Runtime/AssetRegistry/Internal"));
 	}
 }
