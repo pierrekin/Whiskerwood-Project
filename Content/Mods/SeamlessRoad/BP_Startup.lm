@@ -1,0 +1,77 @@
+blueprint BP_Startup : Actor at /Game/Mods/SeamlessRoad/BP_Startup
+
+// Registers two walkable Flagstone Road tiles in GridActors, BuildingIcons,
+// and the Decorations toolbar: a per-tile UV Control and a World-Space Seamless road
+// (both with identical crevice-masked dirt and moss for a true 1:1 A/B comparison).
+
+var Shared: map<name, string> = {
+    "toolbarGroup": "SeamlessRoad",
+    "structureType": "Aesthetic",
+    "decorType": "beauty",
+    "Quality": "1",
+    "maxAgents_contextual": "0",
+    "maxHealth": "1",
+    "requiresConstruction": "false",
+    "constructionTime": "0",
+    "refundRule": "fullrefund",
+    "cost1": "stone",
+    "ct1": "1",
+    "unlockPrerequisite": "None",
+    "TooltipTags": "(\"tag.decorative\")",
+}
+
+var ToolbarName: name = "toolbar_SeamlessRoad"
+var ToolbarItems: string = "((ItemType=GRIDACTOR_GROUP,gridActorGroup=\"SeamlessRoad\",hideIfLocked=False,shouldTintIcon=True,showInWheel=True))"
+var FolderEntry: string = "(ItemType=FOLDER,LocKey=\"SeamlessRoad.toolbar\",Icon=\"/Script/Engine.Texture2D'/Game/Assets/Rendered/Icons/Building/stone.stone'\",categoryToOpen=\"toolbar_SeamlessRoad\",hideIfLocked=False,shouldTintIcon=True,showInWheel=True)"
+
+var Strings: map<name, string> = {
+    "SeamlessRoad.toolbar": "Seamless Roads",
+    "SeamlessRoad.control.name": "Tiled Flagstone Road (Control)",
+    "SeamlessRoad.control.desc": "Per-tile UV repeating flagstones with visible seams at every tile edge (comparison control).",
+    "SeamlessRoad.seamless.name": "Seamless Flagstone Road",
+    "SeamlessRoad.seamless.desc": "World-space continuous flagstones with multi-tile earth drifts, crevice-anchored moss, and winter snowdrifts.",
+}
+
+on ReceiveBeginPlay {
+    Register("SeamlessRoad_Control", BP_SeamlessRoad_Control, "control", "10")
+    Register("SeamlessRoad_Seamless", BP_SeamlessRoad_Mossy, "seamless", "20")
+    RegisterToolbar()
+
+    let api = ModAPI.GetModAPI()
+    api.AddNewStrings("en", Strings)
+    for lang in api.ListLanguageIds() {
+        api.AddNewStrings(lang, {})
+    }
+    api.LogMessage("SeamlessRoad: registered 2 flagstone road tiles (Control + Seamless)", true)
+}
+
+fn Register(row: name, building: class<Actor>, key: string, sort: string) {
+    let api = ModAPI.GetModAPI()
+    api.AddDataTableRow("GridActors", row)
+    api.WriteDataTableValue("GridActors", row, "GridActor", "/Script/Engine.BlueprintGeneratedClass'" + string(building) + "'")
+    for column, value in Shared {
+        api.WriteDataTableValue("GridActors", row, column, value)
+    }
+    api.WriteDataTableValue("GridActors", row, "stringKey", "SeamlessRoad." + key + ".name")
+    api.WriteDataTableValue("GridActors", row, "Description", "SeamlessRoad." + key + ".desc")
+    api.WriteDataTableValue("GridActors", row, "toolbarGroupSort", sort)
+
+    api.AddDataTableRow("BuildingIcons", row)
+    api.WriteDataTableValue("BuildingIcons", row, "Icon", "/Script/Engine.Texture2D'/Game/Assets/Rendered/Icons/Building/stone.stone'")
+}
+
+fn RegisterToolbar() {
+    let api = ModAPI.GetModAPI()
+    api.AddDataTableRow("Toolbar", ToolbarName)
+    api.WriteDataTableValue("Toolbar", ToolbarName, "toolbarItems", ToolbarItems)
+
+    let current = api.ReadDataTableValue("Toolbar", "toolbar_decor", "toolbarItems")
+    if KismetStringLibrary.Contains(current, string(ToolbarName), false, false) {
+        return
+    }
+    if !KismetStringLibrary.EndsWith(current, ")", ESearchCase.IgnoreCase) {
+        return
+    }
+    let prefix = KismetStringLibrary.LeftChop(current, 1)
+    api.WriteDataTableValue("Toolbar", "toolbar_decor", "toolbarItems", prefix + "," + FolderEntry + ")")
+}

@@ -1,0 +1,23 @@
+blueprint BP_SeamlessRoad_Mossy : GridActor at /Game/Mods/SeamlessRoad/BP_SeamlessRoad_Mossy
+
+// Seamless world-space overgrown mossy flagstone lane with multi-tile moss carpets and puddles.
+component DefaultSceneRoot: SceneComponent
+
+component RoadSlab: StaticMeshComponent(
+    StaticMesh: /Engine/BasicShapes/Cube.Cube,
+    OverrideMaterials: [/Game/Mods/SeamlessRoad/MI_SeamlessRoad_Mossy.MI_SeamlessRoad_Mossy],
+    RelativeLocation: Vector(X: 0.0, Y: 0.0, Z: 1.5),
+    RelativeScale3D: Vector(X: 0.50, Y: 0.50, Z: 0.03),
+    bCanEverAffectNavigation: false,
+    bGenerateOverlapEvents: false,
+)
+
+default PrefabInfo = PrefabInfo(
+    pathability: GridPathability(pathability: {
+        IntVector(X: 0, Y: 0, Z: 0): PathableNode(Flags: 0, costMultiplier: 0.75, boundaries: [ENodeBoundary.OPEN, ENodeBoundary.OPEN, ENodeBoundary.OPEN, ENodeBoundary.OPEN]),
+    }),
+    footprint: GridFootprint(Cells: {
+        IntVector(X: 0, Y: 0, Z: 0): FootprintCell(occupancy: EGridOccupancy.FLOOR_OCCUPATION, terrainBlockage: ETerrainBlockage.XooYooZoo),
+    }),
+)
+default isPlayerOwned = true
