@@ -508,6 +508,10 @@
 		{
 			"Name": "MVVMToolset",
 			"Enabled": true
+		},
+		{
+			"Name": "Shoehorn",
+			"Enabled": true
 		}
 	]
 }
