@@ -1,4 +1,5 @@
 #include "ShoehornTypes.h"
+#include "ShoehornSettings.h"
 
 #include "GameFramework/Actor.h"
 #include "GameFramework/Pawn.h"
@@ -22,7 +23,7 @@ bool FShoehornMonotonicMergeTest::RunTest(const FString& Parameters)
 			/* Block comment */
 			"/Script/Engine.Actor": {
 				"CustomTimeDilation": "readable", // trailing comment
-				"Owner": { "widen": "/Script/Engine.Actor" }
+				"Owner": { "widen": { "from": "/Script/Engine.Pawn", "to": "/Script/Engine.Actor" } }
 			}
 		}
 	})");
@@ -31,7 +32,7 @@ bool FShoehornMonotonicMergeTest::RunTest(const FString& Parameters)
 		"properties": {
 			"/Script/Engine.Actor": {
 				"CustomTimeDilation": ["writable", "edit"],
-				"Owner": { "widen": "/Script/CoreUObject.Object" }
+				"Owner": { "widen": { "from": "/Script/Engine.Pawn", "to": "/Script/CoreUObject.Object" } }
 			}
 		}
 	})");
@@ -60,8 +61,7 @@ bool FShoehornMonotonicMergeTest::RunTest(const FString& Parameters)
 		FString Error;
 		UClass* Resolved = Shoehorn::ResolveWidestCommonAncestor(
 			APawn::StaticClass(),
-			OwnerRule->WidenCandidatePaths,
-			OwnerRule->WidenSources,
+			OwnerRule->Widens,
 			TEXT("Test:Owner"),
 			Error);
 		TestEqual(TEXT("Most general ancestor wins (UObject over AActor)"), Resolved, UObject::StaticClass());
@@ -78,17 +78,32 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FShoehornUnsafeWidenRejectedTest::RunTest(const FString& Parameters)
 {
-	FString Error;
-	// Attempting to widen AActor to APawn (a child, NOT an ancestor) must be rejected
-	UClass* Result = Shoehorn::ResolveWidestCommonAncestor(
-		AActor::StaticClass(),
-		{ TEXT("/Script/Engine.Pawn") },
-		{ TEXT("BadMod") },
-		TEXT("Test:BadWiden"),
-		Error);
+	// 1. Attempting to widen AActor to APawn (a child, NOT an ancestor) must be rejected
+	{
+		FString Error;
+		UClass* Result = Shoehorn::ResolveWidestCommonAncestor(
+			AActor::StaticClass(),
+			{ { TEXT("/Script/Engine.Actor"), TEXT("/Script/Engine.Pawn"), TEXT("BadMod") } },
+			TEXT("Test:BadWiden"),
+			Error);
 
-	TestNull(TEXT("Unsafe widen returns null"), Result);
-	TestTrue(TEXT("Error mentions non-ancestor"), Error.Contains(TEXT("non-ancestor")));
+		TestNull(TEXT("Unsafe widen returns null"), Result);
+		TestTrue(TEXT("Error mentions non-ancestor"), Error.Contains(TEXT("non-ancestor")));
+	}
+
+	// 2. Mismatched 'from' must be rejected even when 'to' is a valid ancestor
+	{
+		FString Error;
+		UClass* Result = Shoehorn::ResolveWidestCommonAncestor(
+			APawn::StaticClass(),
+			{ { TEXT("/Script/Engine.Actor"), TEXT("/Script/CoreUObject.Object"), TEXT("StaleMod") } },
+			TEXT("Test:StaleFrom"),
+			Error);
+
+		TestNull(TEXT("Mismatched from returns null"), Result);
+		TestTrue(TEXT("Error mentions expected class"), Error.Contains(TEXT("expected '/Script/Engine.Actor'")));
+	}
+
 	return true;
 }
 
@@ -126,6 +141,7 @@ bool FShoehornNativeEngineAndSuzieTest::RunTest(const FString& Parameters)
 		if (MaxRes)
 		{
 			const EPropertyFlags OrigHouseFlags = MaxRes->PropertyFlags;
+			MaxRes->SetPropertyFlags(CPF_BlueprintReadOnly | CPF_EditConst);
 			FShoehornRuleSet Rules;
 			Shoehorn::ParseAndMergeJson(
 				TEXT(R"({ "properties": { "/Script/ProjectArco.House": { "m_maxResidents": ["writable", "edit"] } } })"),
@@ -198,7 +214,7 @@ bool FShoehornRetypeTest::RunTest(const FString& Parameters)
 		AddExpectedError(TEXT("refusing unsafe retype"), EAutomationExpectedErrorFlags::Contains, 1);
 		FShoehornRuleSet Rules;
 		Shoehorn::ParseAndMergeJson(
-			TEXT(R"({ "properties": { "/Script/Engine.Actor": { "Owner": { "retype": "IntProperty" } } } })"),
+			TEXT(R"({ "properties": { "/Script/Engine.Actor": { "Owner": { "retype": { "from": "ObjectProperty", "to": "IntProperty" } } } } })"),
 			TEXT("UnsafeRetypeTest"),
 			Rules);
 		const FShoehornApplyStats Stats = Shoehorn::ApplyRuleSet(Rules);
@@ -213,10 +229,23 @@ bool FShoehornRetypeTest::RunTest(const FString& Parameters)
 		FProperty* OrigProp = CellStruct->FindPropertyByName(TEXT("OreTracesOrPollution"));
 		if (OrigProp && CastField<FUInt16Property>(OrigProp))
 		{
+			// 2a. Wrong 'from' must fail
+			{
+				AddExpectedError(TEXT("expected 'Int16Property'"), EAutomationExpectedErrorFlags::Contains, 1);
+				FShoehornRuleSet BadRules;
+				Shoehorn::ParseAndMergeJson(
+					TEXT(R"({ "properties": { "/Script/SystemCore.TerrainCell": { "OreTracesOrPollution": { "retype": { "from": "Int16Property", "to": "IntProperty" } } } } })"),
+					TEXT("StaleRetypeTest"),
+					BadRules);
+				const FShoehornApplyStats BadStats = Shoehorn::ApplyRuleSet(BadRules);
+				TestEqual(TEXT("Wrong 'from' produces 1 error"), BadStats.Errors, 1);
+			}
+
+			// 2b. Correct 'from' succeeds
 			const int32 OrigOffset = OrigProp->GetOffset_ForInternal();
 			FShoehornRuleSet Rules;
 			Shoehorn::ParseAndMergeJson(
-				TEXT(R"({ "properties": { "/Script/SystemCore.TerrainCell": { "OreTracesOrPollution": { "access": "readable", "retype": "IntProperty" } } } })"),
+				TEXT(R"({ "properties": { "/Script/SystemCore.TerrainCell": { "OreTracesOrPollution": { "access": "readable", "retype": { "from": "UInt16Property", "to": "IntProperty" } } } } })"),
 				TEXT("RetypeTest"),
 				Rules);
 			const FShoehornApplyStats Stats = Shoehorn::ApplyRuleSet(Rules);
@@ -232,6 +261,143 @@ bool FShoehornRetypeTest::RunTest(const FString& Parameters)
 			}
 		}
 	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FShoehornNoOpOverrideTest,
+	"Shoehorn.NoOpOverride",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FShoehornNoOpOverrideTest::RunTest(const FString& Parameters)
+{
+	// 1. AActor::CustomTimeDilation is already BlueprintReadWrite -> "readable" is a no-op error
+	{
+		AddExpectedError(TEXT("override has no effect"), EAutomationExpectedErrorFlags::Contains, 1);
+		FShoehornRuleSet Rules;
+		Shoehorn::ParseAndMergeJson(
+			TEXT(R"({ "properties": { "/Script/Engine.Actor": { "CustomTimeDilation": "readable" } } })"),
+			TEXT("RedundantMod"),
+			Rules);
+		TSet<FString> AppliedKeys;
+		const FShoehornApplyStats Stats = Shoehorn::ApplyRuleSet(Rules, &AppliedKeys);
+		TestEqual(TEXT("0 props applied"), Stats.PropertiesApplied, 0);
+		TestEqual(TEXT("1 no-op recorded"), Stats.NoOps, 1);
+		TestEqual(TEXT("1 error recorded"), Stats.Errors, 1);
+	}
+
+	// 2. Real override followed by reload in the same session does NOT trigger a false no-op error
+	FProperty* OwnerProp = AActor::StaticClass()->FindPropertyByName(TEXT("Owner"));
+	TestNotNull(TEXT("AActor::Owner exists"), OwnerProp);
+	if (!OwnerProp) return false;
+
+	const EPropertyFlags OrigFlags = OwnerProp->PropertyFlags;
+	{
+		FShoehornRuleSet Rules;
+		Shoehorn::ParseAndMergeJson(
+			TEXT(R"({ "properties": { "/Script/Engine.Actor": { "Owner": "writable" } } })"),
+			TEXT("ValidMod"),
+			Rules);
+		TSet<FString> AppliedKeys;
+		const FShoehornApplyStats First = Shoehorn::ApplyRuleSet(Rules, &AppliedKeys);
+		TestEqual(TEXT("First apply changes 1 prop"), First.PropertiesApplied, 1);
+		TestEqual(TEXT("First apply 0 no-ops"), First.NoOps, 0);
+		TestEqual(TEXT("First apply 0 errors"), First.Errors, 0);
+
+		const FShoehornApplyStats Reload = Shoehorn::ApplyRuleSet(Rules, &AppliedKeys);
+		TestEqual(TEXT("Reload 0 no-ops"), Reload.NoOps, 0);
+		TestEqual(TEXT("Reload 0 errors"), Reload.Errors, 0);
+	}
+	OwnerProp->PropertyFlags = OrigFlags;
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FShoehornBulkRulesTest,
+	"Shoehorn.BulkRules",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FShoehornBulkRulesTest::RunTest(const FString& Parameters)
+{
+	UClass* SettingsClass = UShoehornSettings::StaticClass();
+	FProperty* PropA = SettingsClass->FindPropertyByName(TEXT("bLoadProjectConfig"));
+	FProperty* PropB = SettingsClass->FindPropertyByName(TEXT("bErrorOnNoOpOverrides"));
+	FProperty* PropC = SettingsClass->FindPropertyByName(TEXT("OverridePaths"));
+	if (!TestNotNull(TEXT("bLoadProjectConfig"), PropA)
+		|| !TestNotNull(TEXT("bErrorOnNoOpOverrides"), PropB)
+		|| !TestNotNull(TEXT("OverridePaths"), PropC))
+	{
+		return false;
+	}
+
+	const EPropertyFlags OrigA = PropA->PropertyFlags;
+	const EPropertyFlags OrigB = PropB->PropertyFlags;
+	const EPropertyFlags OrigC = PropC->PropertyFlags;
+
+	PropA->SetPropertyFlags(CPF_Edit);
+	PropA->ClearPropertyFlags(CPF_EditConst | CPF_BlueprintVisible | CPF_BlueprintReadOnly);
+
+	PropB->SetPropertyFlags(CPF_Edit | CPF_EditConst);
+	PropB->ClearPropertyFlags(CPF_BlueprintVisible | CPF_BlueprintReadOnly);
+
+	PropC->ClearPropertyFlags(CPF_Edit | CPF_EditConst | CPF_BlueprintVisible | CPF_BlueprintReadOnly);
+
+	const FString RulesJson = TEXT(R"({
+		"rules": [
+			{
+				"match": "/Script/Shoehorn.Shoehorn*",
+				"where": { "withFlags": ["CPF_Edit"], "withoutFlags": ["CPF_EditConst"] },
+				"access": "writable"
+			},
+			{
+				"match": "/Script/Shoehorn.Shoehorn*",
+				"where": { "withFlags": ["CPF_Edit", "CPF_EditConst"] },
+				"access": "readable"
+			}
+		]
+	})");
+
+	FShoehornRuleSet Rules;
+	TestTrue(TEXT("parse bulk rules"), Shoehorn::ParseAndMergeJson(RulesJson, TEXT("bulk.jsonc"), Rules));
+	TestEqual(TEXT("no parse errors"), Rules.ParseErrors.Num(), 0);
+
+	TSet<FString> AppliedKeys;
+	const FShoehornApplyStats Stats = Shoehorn::ApplyRuleSet(Rules, &AppliedKeys);
+	TestEqual(TEXT("patched 2 properties"), Stats.PropertiesApplied, 2);
+	TestEqual(TEXT("no no-ops"), Stats.NoOps, 0);
+	TestEqual(TEXT("no errors"), Stats.Errors, 0);
+
+	TestTrue(TEXT("PropA is BlueprintVisible"), PropA->HasAnyPropertyFlags(CPF_BlueprintVisible));
+	TestFalse(TEXT("PropA is writable"), PropA->HasAnyPropertyFlags(CPF_BlueprintReadOnly));
+	TestTrue(TEXT("PropB is BlueprintVisible"), PropB->HasAnyPropertyFlags(CPF_BlueprintVisible));
+	TestTrue(TEXT("PropB is read-only"), PropB->HasAnyPropertyFlags(CPF_BlueprintReadOnly));
+	TestFalse(TEXT("PropC untouched"), PropC->HasAnyPropertyFlags(CPF_BlueprintVisible));
+
+	// Re-applying in the same session should not trigger false no-op errors
+	const FShoehornApplyStats ReloadStats = Shoehorn::ApplyRuleSet(Rules, &AppliedKeys);
+	TestEqual(TEXT("reload has 0 no-ops"), ReloadStats.NoOps, 0);
+	TestEqual(TEXT("reload has 0 errors"), ReloadStats.Errors, 0);
+
+	// A bulk rule matching nothing should report a no-op error
+	FShoehornRuleSet DeadRules;
+	Shoehorn::ParseAndMergeJson(TEXT(R"({
+		"rules": [
+			{
+				"match": "/Script/Shoehorn.DoesNotExist*",
+				"access": "readable"
+			}
+		]
+	})"), TEXT("dead.jsonc"), DeadRules);
+	AddExpectedError(TEXT("override has no effect"), EAutomationExpectedErrorFlags::Contains, 1);
+	const FShoehornApplyStats DeadStats = Shoehorn::ApplyRuleSet(DeadRules);
+	TestEqual(TEXT("dead rule reports 1 no-op"), DeadStats.NoOps, 1);
+	TestEqual(TEXT("dead rule reports 1 error"), DeadStats.Errors, 1);
+
+	PropA->PropertyFlags = OrigA;
+	PropB->PropertyFlags = OrigB;
+	PropC->PropertyFlags = OrigC;
 
 	return true;
 }
