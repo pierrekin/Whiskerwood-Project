@@ -1034,7 +1034,7 @@ void ModActions::CookAndExportMod(const FString& ModName)
 	RunModCookAsync(Job);
 }
 
-bool ModActions::CookAndInstallModSync(const FString& ModName, FString& OutError)
+bool ModActions::CookModSync(const FString& ModName, const FString& OutputDir, FString& OutError)
 {
 	if (!ValidateModInfo(ModName, OutError))
 	{
@@ -1042,7 +1042,7 @@ bool ModActions::CookAndInstallModSync(const FString& ModName, FString& OutError
 	}
 
 	FModCookJob Job;
-	if (!PrepareModCook(ModName, Job, OutError, nullptr, /*bRequireRunUAT=*/true))
+	if (!PrepareModCook(ModName, Job, OutError, OutputDir.IsEmpty() ? nullptr : &OutputDir, /*bRequireRunUAT=*/true))
 	{
 		return false;
 	}
@@ -1060,8 +1060,12 @@ bool ModActions::CookAndInstallModSync(const FString& ModName, FString& OutError
 
 	if (bOk)
 	{
-		UE_LOG(LogWWModTools, Display, TEXT("'%s' installed (%d file(s)) in %s"),
-			*ModName, Installed, *(Job.OutputRoot / ModName));
+		UE_LOG(LogWWModTools, Display, TEXT("'%s' %s (%d file(s)) %s %s"),
+			*ModName,
+			Job.bIsExport ? TEXT("exported") : TEXT("installed"),
+			Installed,
+			Job.bIsExport ? TEXT("to") : TEXT("in"),
+			*(Job.OutputRoot / ModName));
 	}
 	return bOk;
 }
