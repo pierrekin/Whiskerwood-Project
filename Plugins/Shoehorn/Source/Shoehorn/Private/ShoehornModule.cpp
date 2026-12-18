@@ -12,11 +12,8 @@ class FShoehornModule : public IModuleInterface
 public:
 	virtual void StartupModule() override
 	{
-		PostEngineInitHandle = FCoreDelegates::GetOnPostEngineInit().AddRaw(
-			this, &FShoehornModule::OnPostEngineInit);
-
-		ModulesChangedHandle = FModuleManager::Get().OnModulesChanged().AddRaw(
-			this, &FShoehornModule::OnModulesChanged);
+		AllModulesLoadedHandle = FCoreDelegates::OnAllModuleLoadingPhasesComplete.AddRaw(
+			this, &FShoehornModule::LoadAndApply);
 
 		AssetLoadedHandle = FCoreUObjectDelegates::OnAssetLoaded.AddRaw(
 			this, &FShoehornModule::OnAssetLoaded);
@@ -30,23 +27,14 @@ public:
 			TEXT("Shoehorn.Reload"),
 			TEXT("Re-scan Shoehorn config files and re-apply overrides."),
 			FConsoleCommandDelegate::CreateRaw(this, &FShoehornModule::LoadAndApply));
-
-		// Apply immediately for commandlets (where OnPostEngineInit may not fire before Main)
-		// and for projects where Suzie has already loaded.
-		LoadAndApply();
 	}
 
 	virtual void ShutdownModule() override
 	{
-		if (PostEngineInitHandle.IsValid())
+		if (AllModulesLoadedHandle.IsValid())
 		{
-			FCoreDelegates::GetOnPostEngineInit().Remove(PostEngineInitHandle);
-			PostEngineInitHandle.Reset();
-		}
-		if (ModulesChangedHandle.IsValid())
-		{
-			FModuleManager::Get().OnModulesChanged().Remove(ModulesChangedHandle);
-			ModulesChangedHandle.Reset();
+			FCoreDelegates::OnAllModuleLoadingPhasesComplete.Remove(AllModulesLoadedHandle);
+			AllModulesLoadedHandle.Reset();
 		}
 		if (AssetLoadedHandle.IsValid())
 		{
@@ -66,22 +54,6 @@ public:
 	}
 
 private:
-	void OnPostEngineInit()
-	{
-		if (!bAppliedAfterSuzie)
-		{
-			LoadAndApply();
-		}
-	}
-
-	void OnModulesChanged(FName ModuleName, EModuleChangeReason Reason)
-	{
-		if (Reason == EModuleChangeReason::ModuleLoaded && ModuleName == TEXT("Suzie"))
-		{
-			LoadAndApply();
-			bAppliedAfterSuzie = true;
-		}
-	}
 
 	void OnAssetLoaded(UObject* LoadedObject)
 	{
@@ -89,12 +61,13 @@ private:
 		{
 			return;
 		}
-		const FShoehornApplyStats Delta = Shoehorn::ApplyRulesToObject(RuleSet, LoadedObject);
+		const FShoehornApplyStats Delta = Shoehorn::ApplyRulesToObject(RuleSet, LoadedObject, &AppliedKeys);
 		if (Delta.PropertiesApplied > 0 || Delta.FunctionsApplied > 0 || Delta.TypesApplied > 0)
 		{
 			TotalStats.PropertiesApplied += Delta.PropertiesApplied;
 			TotalStats.FunctionsApplied += Delta.FunctionsApplied;
 			TotalStats.TypesApplied += Delta.TypesApplied;
+			TotalStats.NoOps += Delta.NoOps;
 			TotalStats.Warnings += Delta.Warnings;
 			TotalStats.Errors += Delta.Errors;
 
@@ -114,14 +87,15 @@ private:
 			UE_LOG(LogShoehorn, Error, TEXT("%s"), *Err);
 		}
 
-		TotalStats = Shoehorn::ApplyRuleSet(RuleSet);
+		TotalStats = Shoehorn::ApplyRuleSet(RuleSet, &AppliedKeys);
 
 		UE_LOG(LogShoehorn, Display,
-			TEXT("Shoehorn: loaded %d file(s), applied %d prop / %d func / %d type override(s) (%d warning(s), %d error(s))"),
+			TEXT("Shoehorn: loaded %d file(s), applied %d prop / %d func / %d type override(s) (%d no-op(s), %d warning(s), %d error(s))"),
 			RuleSet.LoadedFiles.Num(),
 			TotalStats.PropertiesApplied,
 			TotalStats.FunctionsApplied,
 			TotalStats.TypesApplied,
+			TotalStats.NoOps,
 			TotalStats.Warnings,
 			TotalStats.Errors + RuleSet.ParseErrors.Num());
 	}
@@ -141,9 +115,8 @@ private:
 
 	FShoehornRuleSet RuleSet;
 	FShoehornApplyStats TotalStats;
-	bool bAppliedAfterSuzie = false;
-	FDelegateHandle PostEngineInitHandle;
-	FDelegateHandle ModulesChangedHandle;
+	TSet<FString> AppliedKeys;
+	FDelegateHandle AllModulesLoadedHandle;
 	FDelegateHandle AssetLoadedHandle;
 	IConsoleObject* StatusCmd = nullptr;
 	IConsoleObject* ReloadCmd = nullptr;

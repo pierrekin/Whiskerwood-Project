@@ -25,6 +25,18 @@ Override files use JSONC (JSON with `//` and `/* */` comments):
 
 ```jsonc
 {
+  "rules": [
+    {
+      "match": "/Script/MyGame.*",
+      "where": { "withFlags": ["CPF_Edit"], "withoutFlags": ["CPF_EditConst"] },
+      "access": "writable"
+    },
+    {
+      "match": "/Script/MyGame.*",
+      "where": { "withFlags": ["CPF_Edit", "CPF_EditConst"] },
+      "access": "readable"
+    }
+  ],
   "properties": {
     "/Script/MyGame.House": {
       // Allow mods to adjust house capacity
@@ -39,7 +51,7 @@ Override files use JSONC (JSON with `//` and `/* */` comments):
     "/Game/UI/MyWidget.MyWidget_C": {
       "Target": {
         "access": "writable",
-        "widen": "/Script/UMG.UserWidget"
+        "widen": { "from": "/Game/UI/Control.Control_C", "to": "/Script/UMG.UserWidget" }
       }
     }
   },
@@ -56,11 +68,12 @@ Override files use JSONC (JSON with `//` and `/* */` comments):
 
 ### Options
 
-- **Properties**: `"readable"`, `"writable"`, `"edit"` (clears `CPF_EditConst`), or an object with `access`, `edit`, `widen`, `retype` (`"IntProperty"`, `"Int64Property"`, `"FloatProperty"`, `"DoubleProperty"` for compatible scalar fields like `uint16` → `int32`), `setFlags`, and `clearFlags`.
-- **Functions**: `"callable"`, `"pure"`, `"overrideable"`, or an object with `callable`, `pure`, `overrideable`, `widenParams`, `setFlags`, and `clearFlags`.
+- **Rules**: wildcard rules applied before explicit overrides. Each entry has `match` (glob against the type path), optional `where` (`withFlags`, `withoutFlags`, `blueprintSupported`), and property actions (`access`, `edit`, `setFlags`, `clearFlags`).
+- **Properties**: `"readable"`, `"writable"`, `"edit"` (clears `CPF_EditConst`), or an object with `access`, `edit`, `widen` (`{ "from": "...", "to": "..." }`), `retype` (`{ "from": "UInt16Property", "to": "IntProperty" }` for compatible scalar fields), `setFlags`, and `clearFlags`.
+- **Functions**: `"callable"`, `"pure"`, `"overrideable"`, or an object with `callable`, `pure`, `overrideable`, `widenParams` (`{ "ParamName": { "from": "...", "to": "..." } }`), `setFlags`, and `clearFlags`.
 - **Types**: `"blueprintType"`, `"blueprintable"`.
 
-When multiple files override the same field, the most relaxed rule wins. Type widening only allows ancestor classes of the original type.
+When multiple files override the same field, the most relaxed rule wins. `widen` and `retype` require matching `"from"` types and only allow valid ancestor classes or compatible scalar swaps. Overrides that have no effect (the target already satisfies them) are reported as errors by default (`bErrorOnNoOpOverrides` in `DefaultShoehorn.ini`).
 
 ## Console commands
 

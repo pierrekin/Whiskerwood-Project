@@ -18,5 +18,9 @@ public:
 	UPROPERTY(EditAnywhere, Config, Category="Overrides")
 	TArray<FString> OverridePaths;
 
+	/** Report overrides that have no effect (the target already satisfies them) as errors instead of warnings. */
+	UPROPERTY(EditAnywhere, Config, Category="Validation")
+	bool bErrorOnNoOpOverrides = true;
+
 	virtual FName GetCategoryName() const override { return TEXT("Plugins"); }
 };
