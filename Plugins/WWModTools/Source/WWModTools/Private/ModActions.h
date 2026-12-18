@@ -59,8 +59,9 @@ namespace ModActions
 
 	void CookAndExportMod(const FString& ModName);
 
-	// Cooks and installs a mod synchronously without UI. Returns false with OutError on failure.
-	bool CookAndInstallModSync(const FString& ModName, FString& OutError);
+	// Cooks a mod synchronously without UI, then writes it to OutputDir/<ModName>, or installs it into
+	// the game when OutputDir is empty. Returns false with OutError on failure.
+	bool CookModSync(const FString& ModName, const FString& OutputDir, FString& OutError);
 
 	void ClearCookCache();
 

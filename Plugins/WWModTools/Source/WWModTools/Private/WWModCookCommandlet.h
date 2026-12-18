@@ -4,8 +4,9 @@
 #include "Commandlets/Commandlet.h"
 #include "WWModCookCommandlet.generated.h"
 
-// Cooks and installs a mod:
-//   UnrealEditor-Cmd <project> -run=WWModCook -Mod=<ModName>
+// Cooks a mod, and either writes its pak and .uplugin to <folder>/<ModName> or installs it into the game:
+//   UnrealEditor-Cmd <project> -run=WWModCook -Mod=<ModName> -Out=<folder>
+//   UnrealEditor-Cmd <project> -run=WWModCook -Mod=<ModName> -Install
 UCLASS()
 class UWWModCookCommandlet : public UCommandlet
 {
