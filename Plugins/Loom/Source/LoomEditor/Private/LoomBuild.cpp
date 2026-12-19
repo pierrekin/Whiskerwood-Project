@@ -6,6 +6,7 @@
 #include "HAL/PlatformProcess.h"
 #include "Interfaces/IPluginManager.h"
 #include "LoomApplier.h"
+#include "LoomCopies.h"
 #include "LoomTypes.h"
 #include "Misc/FileHelper.h"
 #include "Misc/OutputDevice.h"
@@ -173,6 +174,7 @@ TSharedRef<FJsonObject> FLoomBuild::Run(bool bForce, const TSet<FString>& Adopt,
 	Report->SetNumberField(TEXT("sources"), Sources->Num());
 
 	TSet<FName> Own;
+	TSet<FString> SourceFolders;
 	TSet<FString> Roots;
 	for (const TSharedPtr<FJsonValue>& Source : *Sources)
 	{
@@ -182,7 +184,7 @@ TSharedRef<FJsonObject> FLoomBuild::Run(bool bForce, const TSet<FString>& Adopt,
 		// Blueprints the sources may use are loaded from the folders they are in and the folders
 		// they use, and nowhere else: a project such as a mod kit holds other mods' Blueprints,
 		// which may not even load.
-		Roots.Add(FPackageName::GetLongPackagePath(Package));
+		SourceFolders.Add(FPackageName::GetLongPackagePath(Package));
 		const TArray<TSharedPtr<FJsonValue>>* Uses = nullptr;
 		if (Object->TryGetArrayField(TEXT("uses"), Uses))
 		{
@@ -193,7 +195,15 @@ TSharedRef<FJsonObject> FLoomBuild::Run(bool bForce, const TSet<FString>& Adopt,
 		}
 	}
 
+	Roots.Append(SourceFolders);
+
 	// The program's own Blueprints are left out of the types: the compiler declares them itself.
+	// So are its copies of libraries, or a source could use one that nothing makes any more.
+	const TArray<FString> EarlierCopies = FLoomCopies::Find(SourceFolders, Own);
+	for (const FString& Copy : EarlierCopies)
+	{
+		Own.Add(FName(Copy));
+	}
 	int32 Loaded = 0;
 	FString LoadError;
 	if (!FLoomTypes::LoadBlueprints(Roots.Array(), Own, Loaded, LoadError))
@@ -296,6 +306,13 @@ TSharedRef<FJsonObject> FLoomBuild::Run(bool bForce, const TSet<FString>& Adopt,
 		return Finish(false);
 	}
 
+	TArray<FString> Copies;
+	if (!Manifest->TryGetStringArrayField(TEXT("copies"), Copies))
+	{
+		AddError(Errors, FString(), 0, 0, TEXT("the compiler's build.json has no copies"));
+		return Finish(false);
+	}
+
 	struct FDoc
 	{
 		FString Path;
@@ -372,7 +389,11 @@ TSharedRef<FJsonObject> FLoomBuild::Run(bool bForce, const TSet<FString>& Adopt,
 		// covers a change in how the plugin applies them. A Blueprint saved with the same record
 		// is left alone, so a build rewrites only the Blueprints whose sources changed.
 		FTCHARToUTF8 Utf8(*Doc.Text);
-		const FString Record = FString::Printf(TEXT("%s %s"), *Version, *FMD5::HashBytes(reinterpret_cast<const uint8*>(Utf8.Get()), Utf8.Length()));
+		FString Record = FString::Printf(TEXT("%s %s"), *Version, *FMD5::HashBytes(reinterpret_cast<const uint8*>(Utf8.Get()), Utf8.Length()));
+		if (Copies.Contains(Doc.Path))
+		{
+			Record = FLoomCopies::MarkRecord(Record);
+		}
 		const FString Object = Doc.Path + TEXT(".") + FPackageName::GetLongPackageAssetName(Doc.Path);
 		UObject* Existing = FLoomApplier::FindAsset(Doc.Path);
 		if (Adopt.Contains(Doc.Path))
@@ -440,6 +461,12 @@ TSharedRef<FJsonObject> FLoomBuild::Run(bool bForce, const TSet<FString>& Adopt,
 			continue;
 		}
 		Entry->SetStringField(TEXT("status"), TEXT("built"));
+	}
+	// Ops written already say nothing of what the sources make, and a Blueprint that was not built
+	// may still refer to a copy.
+	if (Ops.IsEmpty() && !bCancelled && NotBuilt.IsEmpty())
+	{
+		FLoomCopies::Delete(EarlierCopies.FilterByPredicate([&Copies](const FString& Copy) { return !Copies.Contains(Copy); }));
 	}
 	// The assets are built and saved, so each window comes back on what it was showing.
 	if (GEditor)
